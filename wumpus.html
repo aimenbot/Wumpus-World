@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Wumpus World Agent</title>
+
+<style>
+body {
+  font-family: Arial;
+  background: #111;
+  color: #fff;
+  text-align: center;
+}
+
+.controls { margin: 10px; }
+input, button { padding: 6px; margin: 4px; }
+
+.grid {
+  display: grid;
+  justify-content: center;
+  gap: 2px;
+  margin-top: 15px;
+}
+
+.cell {
+  width: 40px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #222;
+  border: 1px solid #444;
+  font-size: 12px;
+}
+
+.safe { background: #2ecc71; color: black; }
+.hazard { background: #e74c3c; }
+.treasure { background: gold; color: black; }
+.player { background: #3498db; }
+
+#log {
+  margin-top: 10px;
+  white-space: pre-line;
+  text-align: left;
+  max-width: 600px;
+  margin: auto;
+}
+</style>
+</head>
+
+<body>
+
+<h2>Wumpus World Agent</h2>
+
+<div class="controls">
+Rows: <input type="number" id="rows" value="4" min="2" max="10">
+Cols: <input type="number" id="cols" value="4" min="2" max="10">
+
+<button onclick="initGame()">Start</button>
+<button onclick="nextStep()">Step</button>
+</div>
+
+<div id="grid" class="grid"></div>
+<div id="log"></div>
+
+<script>
+// ===== CONSTANTS =====
+const TYPES = { PIT:1, WUMPUS:2, GOLD:3 };
+
+// ===== WORLD CLASS =====
+class GridWorld {
+  constructor(rows, cols) {
+    this.rows = rows;
+    this.cols = cols;
+    this.map = Array.from({ length: rows }, () => Array(cols).fill(0));
+    this.playerPos = [0, 0];
+    this.createWorld();
+  }
+
+  createWorld() {
+    let available = [];
+
+    for (let i = 0; i < this.rows; i++)
+      for (let j = 0; j < this.cols; j++)
+        if (!(i === 0 && j === 0))
+          available.push([i, j]);
+
+    available.sort(() => Math.random() - 0.5);
+
+    let pitLimit = Math.floor(this.rows * this.cols * 0.2);
+
+    for (let i = 0; i < pitLimit; i++) {
+      let [x, y] = available[i];
+      this.map[x][y] = TYPES.PIT;
+    }
+
+    this.wumpusPos = available[pitLimit];
+    this.goldPos = available[pitLimit + 1];
+
+    this.map[this.wumpusPos[0]][this.wumpusPos[1]] = TYPES.WUMPUS;
+    this.map[this.goldPos[0]][this.goldPos[1]] = TYPES.GOLD;
+  }
+
+  sense(x, y) {
+    let breeze = false, stench = false, glitter = false;
+    let dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+
+    for (let [dx, dy] of dirs) {
+      let nx = x + dx, ny = y + dy;
+
+      if (nx >= 0 && ny >= 0 && nx < this.rows && ny < this.cols) {
+        if (this.map[nx][ny] === TYPES.PIT) breeze = true;
+        if (this.map[nx][ny] === TYPES.WUMPUS) stench = true;
+      }
+    }
+
+    if (this.map[x][y] === TYPES.GOLD) glitter = true;
+
+    return { breeze, stench, glitter };
+  }
+}
+
+// ===== AGENT CLASS =====
+class Explorer {
+  constructor(world) {
+    this.world = world;
+    this.safeCells = new Set(["0,0"]);
+    this.visitedCells = new Set();
+  }
+
+  toKey(x, y) { return `${x},${y}`; }
+
+  getNeighbors(x, y) {
+    let directions = [[1,0],[-1,0],[0,1],[0,-1]];
+    let result = [];
+
+    for (let [dx, dy] of directions) {
+      let nx = x + dx, ny = y + dy;
+
+      if (nx >= 0 && ny >= 0 && nx < this.world.rows && ny < this.world.cols)
+        result.push([nx, ny]);
+    }
+
+    return result;
+  }
+
+  analyze(world, x, y) {
+    let perception = world.sense(x, y);
+
+    if (!perception.breeze && !perception.stench) {
+      for (let [nx, ny] of this.getNeighbors(x, y)) {
+        this.safeCells.add(this.toKey(nx, ny));
+      }
+    }
+
+    return perception;
+  }
+}
+
+// ===== GLOBAL STATE =====
+let currentWorld, explorer, finished = false;
+
+// ===== UI HELPERS =====
+function addLog(text) {
+  document.getElementById("log").innerText += text + "\n";
+}
+
+function renderGrid() {
+  let container = document.getElementById("grid");
+  container.innerHTML = "";
+  container.style.gridTemplateColumns = `repeat(${currentWorld.cols},40px)`;
+
+  for (let i = 0; i < currentWorld.rows; i++) {
+    for (let j = 0; j < currentWorld.cols; j++) {
+
+      let box = document.createElement("div");
+      box.className = "cell";
+
+      if (currentWorld.map[i][j] === TYPES.PIT) box.classList.add("hazard");
+      if (currentWorld.map[i][j] === TYPES.GOLD) box.classList.add("treasure");
+
+      if (currentWorld.playerPos[0] === i && currentWorld.playerPos[1] === j)
+        box.classList.add("player");
+
+      if (explorer.safeCells.has(`${i},${j}`))
+        box.classList.add("safe");
+
+      box.innerText = `${i},${j}`;
+      container.appendChild(box);
+    }
+  }
+}
+
+// ===== GAME LOGIC =====
+function initGame() {
+  let r = +document.getElementById("rows").value;
+  let c = +document.getElementById("cols").value;
+
+  finished = false;
+  document.getElementById("log").innerText = "";
+
+  currentWorld = new GridWorld(r, c);
+  explorer = new Explorer(currentWorld);
+
+  currentWorld.playerPos = [0, 0];
+
+  addLog("=== GAME STARTED ===");
+  renderGrid();
+}
+
+function nextStep() {
+  if (finished) {
+    addLog("Game already finished.");
+    return;
+  }
+
+  let [x, y] = currentWorld.playerPos;
+
+  explorer.analyze(currentWorld, x, y);
+
+  if (currentWorld.map[x][y] === TYPES.GOLD) {
+    addLog(" GOLD FOUND! YOU WIN");
+    finished = true;
+    return;
+  }
+
+  let nextMove = explorer.getNeighbors(x, y).find(([nx, ny]) =>
+    explorer.safeCells.has(`${nx},${ny}`) &&
+    !explorer.visitedCells.has(`${nx},${ny}`)
+  );
+
+  if (!nextMove) {
+    addLog(" NO SAFE MOVES LEFT — GAME OVER");
+    finished = true;
+    return;
+  }
+
+  currentWorld.playerPos = nextMove;
+  explorer.visitedCells.add(`${nextMove[0]},${nextMove[1]}`);
+
+  addLog("Moved to " + nextMove);
+  renderGrid();
+}
+</script>
+
+</body>
+</html>
